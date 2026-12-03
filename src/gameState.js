@@ -1,4 +1,3 @@
-
 // Estados disponibles del videojuego
 export const GameState = Object.freeze({
     MENU: 'MENU',
@@ -36,7 +35,7 @@ export class GameManager {
 
         this.listeners = new Set();
 
-        // Eventos del teclado
+        // Eventos del teclado (comandos principales del juego)
         this.onKeyDown = (event) => {
 
             if (event.repeat) return;
@@ -47,21 +46,20 @@ export class GameManager {
 
                     if (this.state === GameState.MENU) {
                         this.start();
-                    } else if (
-                        this.state === GameState.LEVEL_COMPLETE
-                    ) {
+                    } else if (this.state === GameState.LEVEL_COMPLETE) {
                         this.nextLevel();
+                    } else if (this.state === GameState.PAUSED) {
+                        this.resume();
                     }
 
                     break;
 
                 case 'Escape':
+                case 'KeyP':
 
                     if (this.state === GameState.PLAYING) {
                         this.pause();
-                    } else if (
-                        this.state === GameState.PAUSED
-                    ) {
+                    } else if (this.state === GameState.PAUSED) {
                         this.resume();
                     }
 
@@ -70,10 +68,13 @@ export class GameManager {
                 case 'KeyR':
 
                     if (
+                        this.state === GameState.PLAYING ||
+                        this.state === GameState.PAUSED ||
                         this.state === GameState.GAME_OVER ||
                         this.state === GameState.VICTORY
                     ) {
-                        this.restart();
+                        this.resetValues();
+                        this.setState(GameState.PLAYING);
                     }
 
                     break;
