@@ -6,9 +6,9 @@ export class BoxSpawner {
     this.scene = scene;
     this.models = models;
     this.activeBoxes = [];
-    this.spawnInterval = 2.1;
+    this.spawnInterval = 2.0;
     this.timeSinceLastSpawn = 0;
-    this.fallSpeed = 9;
+    this.fallSpeed = 9.5;
     this.level = 1;
     this.levelTimer = 0;
   }
