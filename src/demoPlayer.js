@@ -6,6 +6,7 @@ import { GameManager, GameState } from './gameState.js';
 
 import {
     setupLighting,
+    applyStandardMaterials,
     updateCameraFollow
 } from './scene.js';
 
@@ -115,7 +116,7 @@ let gameManager;
 let hud;
 
 // ========================================
-// 4. POKEBOLAS Y ELECTRODE CAYENDO
+// 4. TNT Y ELECTRODE CAYENDO
 // ========================================
 
 const fallingObjects = [];
@@ -126,34 +127,15 @@ const maxHealth = 100;
 let invulnerableTimer = 0;
 let spawnTimer = 0;
 
-let pokeballTemplate = null;
+let tntTemplate = null;
 let electrodeTemplate = null;
 
-function createFallbackPokeball() {
-    const group = new THREE.Group();
-    const radius = 0.55;
-
-    const topGeo = new THREE.SphereGeometry(radius, 20, 16, 0, Math.PI * 2, 0, Math.PI / 2);
-    const topMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
-    const topHalf = new THREE.Mesh(topGeo, topMat);
-    topHalf.castShadow = true;
-
-    const botGeo = new THREE.SphereGeometry(radius, 20, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-    const botMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-    const botHalf = new THREE.Mesh(botGeo, botMat);
-    botHalf.castShadow = true;
-
-    const bandGeo = new THREE.CylinderGeometry(radius * 1.01, radius * 1.01, 0.1, 20);
-    const bandMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
-    const band = new THREE.Mesh(bandGeo, bandMat);
-
-    const btnGeo = new THREE.SphereGeometry(0.16, 12, 12);
-    const btnMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
-    const btn = new THREE.Mesh(btnGeo, btnMat);
-    btn.position.z = radius * 0.95;
-
-    group.add(topHalf, botHalf, band, btn);
-    return group;
+function createFallbackTnt() {
+    const geo = new THREE.BoxGeometry(1.1, 1.1, 1.1);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+    const box = new THREE.Mesh(geo, mat);
+    box.castShadow = true;
+    return box;
 }
 
 function createFallbackElectrode() {
@@ -185,17 +167,27 @@ function createFallbackElectrode() {
     return group;
 }
 
-async function loadPokemonDropModels(loader) {
+function normalizeModelScale(object3D, targetHeight = 1.1) {
+    const box = new THREE.Box3().setFromObject(object3D);
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.y, 0.001);
+    object3D.scale.multiplyScalar(targetHeight / maxDim);
+}
+
+async function loadDropModels(loader) {
     try {
-        const pb = await loader.loadAsync('./assets/models/pokeball.glb');
-        pokeballTemplate = pb.scene;
-    } catch {
-        pokeballTemplate = createFallbackPokeball();
+        const tntGltf = await loader.loadAsync('./assets/models/tnt.glb');
+        tntTemplate = applyStandardMaterials(tntGltf.scene);
+        normalizeModelScale(tntTemplate, 1.1);
+    } catch (err) {
+        console.warn('No se pudo cargar ./assets/models/tnt.glb, usando respaldo:', err);
+        tntTemplate = createFallbackTnt();
     }
 
     try {
-        const el = await loader.loadAsync('./assets/models/electrode.glb');
-        electrodeTemplate = el.scene;
+        const elGltf = await loader.loadAsync('./assets/models/electrode.glb');
+        electrodeTemplate = applyStandardMaterials(elGltf.scene);
+        normalizeModelScale(electrodeTemplate, 1.4);
     } catch {
         electrodeTemplate = createFallbackElectrode();
     }
@@ -209,7 +201,7 @@ function spawnFallingObject() {
     const z = THREE.MathUtils.randFloat(-3.5, 3.5);
     const startY = 12;
 
-    const mesh = (isElectrode ? electrodeTemplate : pokeballTemplate).clone();
+    const mesh = (isElectrode ? electrodeTemplate : tntTemplate).clone();
     mesh.position.set(x, startY, z);
     scene.add(mesh);
 
@@ -220,7 +212,7 @@ function spawnFallingObject() {
     const fallSpeed = isElectrode ? baseSpeed * 1.15 : baseSpeed;
 
     fallingObjects.push({
-        type: isElectrode ? 'electrode' : 'pokeball',
+        type: isElectrode ? 'electrode' : 'tnt',
         mesh,
         marker,
         startY,
@@ -297,7 +289,7 @@ function updateFallingObjects(deltaTime) {
         }
 
         if (item.mesh.position.y <= 0.5) {
-            if (item.type === 'electrode') {
+            if (item.type === 'electrode' || item.type === 'tnt') {
                 explosions.push(spawnTntExplosion(scene, item.mesh.position, 2.6));
             }
             scene.remove(item.mesh);
@@ -325,7 +317,7 @@ async function init() {
         const loader = new GLTFLoader();
 
         const gltf = await loader.loadAsync('./assets/models/personaje.glb');
-        await loadPokemonDropModels(loader);
+        await loadDropModels(loader);
 
         const player = gltf.scene;
 
@@ -408,7 +400,7 @@ async function init() {
         });
 
         title.textContent = 'BOX SURVIVAL 3D';
-        message.textContent = 'Esquiva Pokébolas y Electrode';
+        message.textContent = 'Esquiva TNT y Electrode';
         action.textContent = 'JUGAR';
         action.disabled = false;
 
