@@ -7,6 +7,7 @@ import { GameManager, GameState } from './gameState.js';
 import {
     setupLighting,
     applyStandardMaterials,
+    applyStandardMaterials,
     updateCameraFollow
 } from './scene.js';
 
