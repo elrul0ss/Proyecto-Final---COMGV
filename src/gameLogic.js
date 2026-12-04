@@ -1,51 +1,74 @@
 import { flashDamage, spawnTntExplosion } from './effects.js';
+import { DAMAGE, BLAST_RADIUS } from './boxSpawner.js';
 
+const HIT_HEIGHT = 1.2;           // altura maxima para contar impacto
+const INVULNERABLE_SECONDS = 0.8; // proteccion tras recibir daño
+
+// Logica de salud, colisiones y daño.
+// El tiempo, el puntaje y los niveles los maneja GameManager (gameState.js).
 export class GameLogic {
-  constructor({ player, boxSpawner, hud, scene }) {
-    this.player = player;
+  constructor({ player, boxSpawner, hud, scene, gameManager }) {
+    this.player = player; // Object3D del jugador (tiene .position)
     this.boxSpawner = boxSpawner;
     this.hud = hud;
     this.scene = scene;
+    this.gameManager = gameManager;
 
     this.health = 100;
-    this.timeSurvived = 0;
-    this.isPlaying = false;
-    this.isGameOver = false;
     this.invulnerable = false;
     this.invulnerableTimer = 0;
     this.activeExplosions = [];
   }
 
+  // Nueva partida
   start() {
     this.health = 100;
-    this.timeSurvived = 0;
-    this.isPlaying = true;
-    this.isGameOver = false;
     this.invulnerable = false;
+    this.invulnerableTimer = 0;
+
+    this.clearExplosions();
     this.boxSpawner.reset();
 
     this.hud.hideEndScreen();
     this.hud.setHealth(100);
-    this.hud.setLevel(1);
-    this.hud.setTime(0);
   }
 
-  update(delta) {
-    if (!this.isPlaying || this.isGameOver) return;
+  // Limpiar el campo (entre niveles)
+  clearField() {
+    this.clearExplosions();
+    this.boxSpawner.clear();
+  }
 
-    this.timeSurvived += delta;
-    this.hud.setTime(this.timeSurvived);
-    this.hud.setLevel(this.boxSpawner.getLevel());
+  clearExplosions() {
+    while (this.activeExplosions.length > 0) {
+      this.activeExplosions.pop().dispose();
+    }
+  }
+
+  getHealth() {
+    return this.health;
+  }
+
+  // Se llama en cada fotograma
+  update(delta) {
+    this.updateExplosions(delta);
+
+    if (!this.gameManager.isPlaying()) return;
 
     if (this.invulnerable) {
       this.invulnerableTimer -= delta;
       if (this.invulnerableTimer <= 0) this.invulnerable = false;
     }
 
+    // La dificultad la define el nivel de GameManager
+    this.boxSpawner.setLevel(this.gameManager.level);
     this.boxSpawner.update(delta, this.player.position);
-    this.checkCollisions();
 
-    // Actualizar explosiones
+    this.checkCollisions();
+    this.handleLanded();
+  }
+
+  updateExplosions(delta) {
     for (let i = this.activeExplosions.length - 1; i >= 0; i--) {
       if (this.activeExplosions[i].update(delta)) {
         this.activeExplosions[i].dispose();
@@ -54,6 +77,7 @@ export class GameLogic {
     }
   }
 
+  // Impacto directo: altura <= 1.2 y distancia XZ dentro del radio
   checkCollisions() {
     if (this.invulnerable) return;
 
@@ -62,45 +86,77 @@ export class GameLogic {
 
     for (let i = boxes.length - 1; i >= 0; i--) {
       const item = boxes[i];
-      if (playerPos.distanceTo(item.mesh.position) < 0.85 + item.radius) {
-        this.takeDamage(item.damage, item.type === 'tnt');
 
-        if (item.type === 'tnt') {
-          const exp = spawnTntExplosion(this.scene, item.mesh.position.clone());
-          this.activeExplosions.push(exp);
-        }
+      const distanceXZ = Math.hypot(
+        playerPos.x - item.mesh.position.x,
+        playerPos.z - item.mesh.position.z
+      );
 
-        this.scene.remove(item.mesh);
-        if (item.marker) item.marker.dispose();
-        boxes.splice(i, 1);
+      const touches =
+        item.mesh.position.y <= HIT_HEIGHT &&
+        distanceXZ < item.hitRadius;
 
-        flashDamage(this.player);
-        break;
+      if (!touches) continue;
+
+      if (item.type === 'tnt') {
+        this.explodeTnt(item.mesh.position.x, item.mesh.position.z);
+      } else {
+        this.takeDamage(DAMAGE[item.type]);
+      }
+
+      this.boxSpawner.removeItem(i);
+      break;
+    }
+  }
+
+  // Obstaculos que llegaron al suelo: la TNT explota igual
+  handleLanded() {
+    const landed = this.boxSpawner.collectLanded();
+
+    for (const item of landed) {
+      if (item.type === 'tnt') {
+        this.explodeTnt(item.x, item.z);
       }
     }
   }
 
-  takeDamage(amount, isExplosion = false) {
-    this.health = Math.max(0, this.health - amount);
-    this.hud.setHealth(this.health);
-    this.invulnerable = true;
-    this.invulnerableTimer = isExplosion ? 1.6 : 1.1;
+  // Explosion: onda expansiva + luz, daña si el jugador esta cerca
+  explodeTnt(x, z) {
+    // El anillo termina con radio = 0.75 + maxRadius
+    this.activeExplosions.push(
+      spawnTntExplosion(this.scene, { x, y: 0, z }, BLAST_RADIUS - 0.75)
+    );
 
-    if (this.health <= 0) {
-      this.gameOver(false);
+    const playerPos = this.player.position;
+    const distance = Math.hypot(playerPos.x - x, playerPos.z - z);
+
+    if (distance < BLAST_RADIUS) {
+      this.takeDamage(DAMAGE.tnt);
     }
   }
 
-  gameOver(victory = false) {
-    this.isPlaying = false;
-    this.isGameOver = true;
+  takeDamage(amount) {
+    if (this.invulnerable || !this.gameManager.isPlaying()) return;
 
-    const mins = Math.floor(this.timeSurvived / 60);
-    const secs = Math.floor(this.timeSurvived % 60);
+    this.health = Math.max(0, this.health - amount);
+    this.hud.setHealth(this.health);
 
-    this.hud.showEndScreen({
-      victory,
-      subtitle: `Sobreviviste ${mins}m ${secs}s · Nivel ${this.boxSpawner.getLevel()}`,
-    });
+    this.invulnerable = true;
+    this.invulnerableTimer = INVULNERABLE_SECONDS;
+
+    flashDamage(this.player);
+
+    if (this.health <= 0) {
+      this.gameManager.gameOver();
+    }
+  }
+
+  // Derrota de prueba (tecla K)
+  forceDefeat() {
+    if (!this.gameManager.isPlaying()) return;
+
+    this.health = 0;
+    this.hud.setHealth(0);
+    this.gameManager.gameOver();
   }
 }

@@ -6,16 +6,26 @@ import { GameManager, GameState } from './gameState.js';
 
 import {
     setupLighting,
+    applyStandardMaterials,
     updateCameraFollow
 } from './scene.js';
 
 import { createHud } from './hud.js';
+import { BoxSpawner } from './boxSpawner.js';
+import { GameLogic } from './gameLogic.js';
 
-import {
-    createWarningMarker,
-    flashDamage,
-    spawnTntExplosion
-} from './effects.js';
+// ========================================
+// 0. MODELOS DE OBSTACULOS
+// ========================================
+
+// Archivo .glb y altura final (en unidades) de cada obstaculo
+const OBSTACLE_TYPES = {
+    box:    { file: 'box.glb',    size: 1.2 },
+    barrel: { file: 'barrel.glb', size: 1.3 },
+    tire:   { file: 'tire.glb',   size: 1.0 },
+    block:  { file: 'block.glb',  size: 1.6 },
+    tnt:    { file: 'tnt.glb',    size: 1.2 }
+};
 
 // ========================================
 // 1. CONFIGURACION DE LA ESCENA
@@ -53,6 +63,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 document.body.appendChild(renderer.domElement);
 
+// Iluminacion desarrollada por el equipo
 setupLighting(scene);
 
 // ========================================
@@ -78,6 +89,7 @@ platform.receiveShadow = true;
 
 scene.add(platform);
 
+// Cuadricula de referencia
 const grid = new THREE.GridHelper(
     18, 18, 0x38bdf8, 0x64748b
 );
@@ -87,6 +99,7 @@ grid.position.y = 0.015;
 
 scene.add(grid);
 
+// Bordes de la plataforma
 const border = new THREE.LineSegments(
     new THREE.EdgesGeometry(platformGeometry),
     new THREE.LineBasicMaterial({
@@ -99,7 +112,7 @@ border.position.copy(platform.position);
 scene.add(border);
 
 // ========================================
-// 3. ELEMENTOS DE LA INTERFAZ Y ESTADO
+// 3. ELEMENTOS DE LA INTERFAZ
 // ========================================
 
 const panel = document.getElementById('panel');
@@ -113,205 +126,168 @@ const clock = new THREE.Clock();
 let playerController;
 let gameManager;
 let hud;
+let boxSpawner;
+let gameLogic;
 
 // ========================================
-// 4. POKEBOLAS Y ELECTRODE CAYENDO
+// 4. CARGA DE MODELOS GLB
 // ========================================
 
-const fallingObjects = [];
-const explosions = [];
+// Escala el modelo a una altura fija, lo centra y lo apoya en y = 0
+function normalizeModel(model, targetSize) {
 
-let playerHealth = 100;
-const maxHealth = 100;
-let invulnerableTimer = 0;
-let spawnTimer = 0;
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
 
-let pokeballTemplate = null;
-let electrodeTemplate = null;
+    const scale = targetSize / Math.max(size.y, 0.001);
+    model.scale.multiplyScalar(scale);
 
-function createFallbackPokeball() {
+    const adjusted = new THREE.Box3().setFromObject(model);
+    const center = adjusted.getCenter(new THREE.Vector3());
+
+    model.position.x -= center.x;
+    model.position.z -= center.z;
+    model.position.y -= adjusted.min.y;
+
     const group = new THREE.Group();
-    const radius = 0.55;
+    group.add(model);
+    group.userData.size = targetSize;
 
-    const topGeo = new THREE.SphereGeometry(radius, 20, 16, 0, Math.PI * 2, 0, Math.PI / 2);
-    const topMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
-    const topHalf = new THREE.Mesh(topGeo, topMat);
-    topHalf.castShadow = true;
-
-    const botGeo = new THREE.SphereGeometry(radius, 20, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-    const botMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
-    const botHalf = new THREE.Mesh(botGeo, botMat);
-    botHalf.castShadow = true;
-
-    const bandGeo = new THREE.CylinderGeometry(radius * 1.01, radius * 1.01, 0.1, 20);
-    const bandMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
-    const band = new THREE.Mesh(bandGeo, bandMat);
-
-    const btnGeo = new THREE.SphereGeometry(0.16, 12, 12);
-    const btnMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
-    const btn = new THREE.Mesh(btnGeo, btnMat);
-    btn.position.z = radius * 0.95;
-
-    group.add(topHalf, botHalf, band, btn);
     return group;
 }
 
-function createFallbackElectrode() {
+// Modelo de respaldo por si falta algun .glb
+function createFallbackModel(type, size) {
+
+    let geometry;
+    let color = 0x94a3b8;
+
+    switch (type) {
+        case 'barrel':
+            geometry = new THREE.CylinderGeometry(
+                size * 0.4, size * 0.4, size, 20
+            );
+            color = 0x92400e;
+            break;
+        case 'tire':
+            geometry = new THREE.TorusGeometry(
+                size * 0.35, size * 0.15, 12, 24
+            );
+            color = 0x1f2937;
+            break;
+        case 'tnt':
+            geometry = new THREE.BoxGeometry(size, size, size);
+            color = 0xdc2626;
+            break;
+        default:
+            geometry = new THREE.BoxGeometry(size, size, size);
+            color = type === 'block' ? 0x64748b : 0xb45309;
+    }
+
+    const mesh = new THREE.Mesh(
+        geometry,
+        new THREE.MeshStandardMaterial({ color, roughness: 0.7 })
+    );
+
+    mesh.castShadow = true;
+    mesh.position.y = size / 2;
+
     const group = new THREE.Group();
-    const radius = 0.72;
+    group.add(mesh);
+    group.userData.size = size;
 
-    const topGeo = new THREE.SphereGeometry(radius, 24, 18, 0, Math.PI * 2, 0, Math.PI / 2);
-    const topMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
-    const topHalf = new THREE.Mesh(topGeo, topMat);
-    topHalf.castShadow = true;
-
-    const botGeo = new THREE.SphereGeometry(radius, 24, 18, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-    const botMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.35 });
-    const botHalf = new THREE.Mesh(botGeo, botMat);
-    botHalf.castShadow = true;
-
-    const eyeGeo = new THREE.BoxGeometry(0.14, 0.06, 0.06);
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-
-    const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-    leftEye.position.set(-0.22, 0.08, radius * 0.92);
-    leftEye.rotation.z = -0.25;
-
-    const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-    rightEye.position.set(0.22, 0.08, radius * 0.92);
-    rightEye.rotation.z = 0.25;
-
-    group.add(topHalf, botHalf, leftEye, rightEye);
     return group;
 }
 
-async function loadPokemonDropModels(loader) {
-    try {
-        const pb = await loader.loadAsync('./assets/models/pokeball.glb');
-        pokeballTemplate = pb.scene;
-    } catch {
-        pokeballTemplate = createFallbackPokeball();
-    }
+async function loadObstacleModels() {
 
-    try {
-        const el = await loader.loadAsync('./assets/models/electrode.glb');
-        electrodeTemplate = el.scene;
-    } catch {
-        electrodeTemplate = createFallbackElectrode();
-    }
-}
+    const loader = new GLTFLoader();
+    const models = {};
 
-function spawnFallingObject() {
-    const electrodeChance = Math.min(0.55, 0.22 + (gameManager.level - 1) * 0.12);
-    const isElectrode = Math.random() < electrodeChance;
+    await Promise.all(
+        Object.entries(OBSTACLE_TYPES).map(
+            async ([type, config]) => {
 
-    const x = THREE.MathUtils.randFloat(-7.5, 7.5);
-    const z = THREE.MathUtils.randFloat(-3.5, 3.5);
-    const startY = 12;
+                try {
+                    const gltf = await loader.loadAsync(
+                        `./assets/models/${config.file}`
+                    );
 
-    const mesh = (isElectrode ? electrodeTemplate : pokeballTemplate).clone();
-    mesh.position.set(x, startY, z);
-    scene.add(mesh);
+                    applyStandardMaterials(gltf.scene);
 
-    const warningRadius = isElectrode ? 1.65 : 1.15;
-    const marker = createWarningMarker(scene, x, z, warningRadius);
+                    models[type] = normalizeModel(
+                        gltf.scene,
+                        config.size
+                    );
 
-    const baseSpeed = 7 + (gameManager.level - 1) * 2;
-    const fallSpeed = isElectrode ? baseSpeed * 1.15 : baseSpeed;
+                } catch (error) {
 
-    fallingObjects.push({
-        type: isElectrode ? 'electrode' : 'pokeball',
-        mesh,
-        marker,
-        startY,
-        fallSpeed,
-        damage: isElectrode ? 35 : 20,
-        hitRadius: isElectrode ? 1.35 : 0.95
-    });
-}
+                    console.warn(
+                        `No se pudo cargar ${config.file}, ` +
+                        'se usa un modelo de respaldo.',
+                        error
+                    );
 
-function applyDamageToPlayer(amount, hitPosition) {
-    if (invulnerableTimer > 0 || !gameManager.isPlaying()) return;
-
-    playerHealth = Math.max(0, playerHealth - amount);
-    hud.setHealth(playerHealth, maxHealth);
-    invulnerableTimer = 0.8;
-
-    flashDamage(playerController.model, 0.22);
-    explosions.push(spawnTntExplosion(scene, hitPosition, 3.2));
-
-    if (playerHealth <= 0) {
-        gameManager.gameOver();
-    }
-}
-
-function clearFallingObjects() {
-    while (fallingObjects.length > 0) {
-        const item = fallingObjects.pop();
-        scene.remove(item.mesh);
-        item.marker.dispose();
-    }
-    while (explosions.length > 0) {
-        const exp = explosions.pop();
-        exp.dispose();
-    }
-    playerHealth = maxHealth;
-    hud.setHealth(playerHealth, maxHealth);
-    spawnTimer = 0;
-    invulnerableTimer = 0;
-}
-
-function updateFallingObjects(deltaTime) {
-    if (invulnerableTimer > 0) {
-        invulnerableTimer = Math.max(0, invulnerableTimer - deltaTime);
-    }
-
-    const spawnInterval = Math.max(0.35, 1.05 - (gameManager.level - 1) * 0.2);
-    spawnTimer += deltaTime;
-    if (spawnTimer >= spawnInterval) {
-        spawnTimer = 0;
-        spawnFallingObject();
-    }
-
-    const playerPos = playerController.model.position;
-
-    for (let i = fallingObjects.length - 1; i >= 0; i--) {
-        const item = fallingObjects[i];
-        item.mesh.position.y -= item.fallSpeed * deltaTime;
-        item.mesh.rotation.x += 4 * deltaTime;
-        item.mesh.rotation.z += 3 * deltaTime;
-
-        const progress = 1 - Math.max(0, item.mesh.position.y / item.startY);
-        item.marker.update(progress);
-
-        const dx = item.mesh.position.x - playerPos.x;
-        const dz = item.mesh.position.z - playerPos.z;
-        const horizDist = Math.hypot(dx, dz);
-
-        if (item.mesh.position.y <= 1.2 && horizDist <= item.hitRadius) {
-            applyDamageToPlayer(item.damage, item.mesh.position);
-            scene.remove(item.mesh);
-            item.marker.dispose();
-            fallingObjects.splice(i, 1);
-            continue;
-        }
-
-        if (item.mesh.position.y <= 0.5) {
-            if (item.type === 'electrode') {
-                explosions.push(spawnTntExplosion(scene, item.mesh.position, 2.6));
+                    models[type] = createFallbackModel(
+                        type,
+                        config.size
+                    );
+                }
             }
-            scene.remove(item.mesh);
-            item.marker.dispose();
-            fallingObjects.splice(i, 1);
-        }
-    }
+        )
+    );
 
-    for (let i = explosions.length - 1; i >= 0; i--) {
-        const finished = explosions[i].update(deltaTime);
-        if (finished) {
-            explosions[i].dispose();
-            explosions.splice(i, 1);
-        }
+    return models;
+}
+
+// Suelo en .glb: se ajusta al tamano de la plataforma (18 x 10)
+// y deja su superficie en y = 0. Si falla, se queda la plataforma de prueba.
+async function loadFloor() {
+
+    try {
+        const gltf = await new GLTFLoader().loadAsync(
+            './assets/models/suelo.glb'
+        );
+
+        const floor = gltf.scene;
+
+        floor.traverse((child) => {
+            if (child.isMesh) {
+                child.receiveShadow = true;
+            }
+        });
+
+        // Ajustar el modelo al ancho, grosor y fondo de la plataforma
+        const box = new THREE.Box3().setFromObject(floor);
+        const size = box.getSize(new THREE.Vector3());
+
+        floor.scale.set(
+            18 / Math.max(size.x, 0.001),
+            0.5 / Math.max(size.y, 0.001),
+            10 / Math.max(size.z, 0.001)
+        );
+
+        // Centrar y dejar la superficie en y = 0
+        const adjusted = new THREE.Box3().setFromObject(floor);
+        const center = adjusted.getCenter(new THREE.Vector3());
+
+        floor.position.x -= center.x;
+        floor.position.z -= center.z;
+        floor.position.y -= adjusted.max.y;
+
+        scene.add(floor);
+
+        // Ocultar la plataforma de prueba
+        platform.visible = false;
+        grid.visible = false;
+        border.visible = false;
+
+    } catch (error) {
+
+        console.warn(
+            'No se pudo cargar suelo.glb, se usa la plataforma de prueba.',
+            error
+        );
     }
 }
 
@@ -325,26 +301,50 @@ async function init() {
         const loader = new GLTFLoader();
 
         const gltf = await loader.loadAsync('./assets/models/personaje.glb');
-        await loadPokemonDropModels(loader);
 
         const player = gltf.scene;
 
+        player.traverse((child) => {
+            if (child.isMesh) {
+                child.castShadow = true;
+            }
+        });
+
+        // Ajustar el tamano del personaje
         const box = new THREE.Box3().setFromObject(player);
+
         const size = box.getSize(new THREE.Vector3());
-        const scale = 1.5 / Math.max(size.y, 0.001);
+
+        const scale = 1.5 / Math.max(
+            size.y, 0.001
+        );
+
         player.scale.multiplyScalar(scale);
 
-        const adjustedBox = new THREE.Box3().setFromObject(player);
-        const center = adjustedBox.getCenter(new THREE.Vector3());
+        // Colocar personaje sobre la plataforma
+        const adjustedBox = new THREE.Box3()
+            .setFromObject(player);
+
+        const center = adjustedBox.getCenter(
+            new THREE.Vector3()
+        );
 
         player.position.x -= center.x;
         player.position.z -= center.z;
         player.position.y -= adjustedBox.min.y;
 
         const playerRoot = new THREE.Group();
+
         playerRoot.add(player);
         scene.add(playerRoot);
 
+        // Suelo en .glb (si no existe suelo.glb, usa la plataforma de prueba)
+        await loadFloor();
+
+        // Modelos de los obstaculos (.glb)
+        const obstacleModels = await loadObstacleModels();
+
+        // Controlador desarrollado por nosotros
         playerController = new PlayerController(
             playerRoot,
             {
@@ -356,9 +356,12 @@ async function init() {
             }
         );
 
+        // Administrador de estados
         gameManager = new GameManager();
+
         playerController.setEnabled(false);
 
+        // HUD desarrollado por el equipo
         hud = createHud({
             onRestart: () => {
                 gameManager.restart();
@@ -369,8 +372,21 @@ async function init() {
         hud.setLevel(1);
         hud.setTime(0);
 
+        // Generador de obstaculos y logica de daño
+        boxSpawner = new BoxSpawner(scene, obstacleModels);
+
+        gameLogic = new GameLogic({
+            player: playerRoot,
+            boxSpawner,
+            hud,
+            scene,
+            gameManager
+        });
+
+        // Escuchar cambios de estado
         gameManager.subscribe(handleStateChange);
 
+        // Boton principal
         action.addEventListener('click', () => {
 
             switch (gameManager.state) {
@@ -394,21 +410,31 @@ async function init() {
             }
         });
 
-        // Comando K: probar derrota instantanea
         window.addEventListener('keydown', (event) => {
 
-            if (
-                event.code === 'KeyK' &&
-                gameManager.isPlaying()
-            ) {
-                playerHealth = 0;
-                hud.setHealth(0);
-                gameManager.gameOver();
+            if (event.repeat) return;
+
+            // Tecla exclusiva para probar la derrota
+            if (event.code === 'KeyK') {
+                gameLogic.forceDefeat();
+            }
+
+            // P tambien pausa / reanuda (ESC lo maneja gameState.js)
+            if (event.code === 'KeyP') {
+
+                if (gameManager.state === GameState.PLAYING) {
+                    gameManager.pause();
+                } else if (gameManager.state === GameState.PAUSED) {
+                    gameManager.resume();
+                }
             }
         });
 
         title.textContent = 'BOX SURVIVAL 3D';
-        message.textContent = 'Esquiva Pokébolas y Electrode';
+
+        message.textContent =
+            'Presiona ENTER para comenzar';
+
         action.textContent = 'JUGAR';
         action.disabled = false;
 
@@ -440,9 +466,14 @@ function handleStateChange(state, previousState) {
         case GameState.MENU:
 
             panel.style.display = 'flex';
+
             title.textContent = 'BOX SURVIVAL 3D';
-            message.textContent = 'Presiona ENTER para comenzar';
+
+            message.textContent =
+                'Presiona ENTER para comenzar';
+
             action.textContent = 'JUGAR';
+
             break;
 
         case GameState.PLAYING:
@@ -455,8 +486,9 @@ function handleStateChange(state, previousState) {
                 previousState === GameState.VICTORY
             ) {
 
+                // Nueva partida: reiniciar jugador, vida y obstaculos
                 playerController.reset();
-                clearFallingObjects();
+                gameLogic.start();
             }
 
             break;
@@ -464,35 +496,54 @@ function handleStateChange(state, previousState) {
         case GameState.PAUSED:
 
             panel.style.display = 'flex';
+
             title.textContent = 'JUEGO PAUSADO';
-            message.textContent = 'Presiona P, ESC o ENTER para continuar';
+
+            message.textContent =
+                'Presiona ESC o P para continuar';
+
             action.textContent = 'CONTINUAR';
+
             break;
 
         case GameState.LEVEL_COMPLETE:
 
+            // Limpiar obstaculos antes del siguiente nivel
+            gameLogic.clearField();
+
             panel.style.display = 'flex';
+
             title.textContent = 'NIVEL COMPLETADO';
-            message.textContent = `Superaste el nivel ${gameManager.level}`;
+
+            message.textContent =
+                `Superaste el nivel ${gameManager.level}`;
+
             action.textContent = 'SIGUIENTE NIVEL';
+
             break;
 
         case GameState.GAME_OVER:
 
             panel.style.display = 'none';
+
             hud.showEndScreen({
                 victory: false,
-                subtitle: `Puntuacion: ${gameManager.score}`
+                subtitle:
+                    `Puntuacion: ${gameManager.score}`
             });
+
             break;
 
         case GameState.VICTORY:
 
             panel.style.display = 'none';
+
             hud.showEndScreen({
                 victory: true,
-                subtitle: `Puntuacion final: ${gameManager.score}`
+                subtitle:
+                    `Puntuacion final: ${gameManager.score}`
             });
+
             break;
     }
 }
@@ -509,23 +560,36 @@ function animate() {
         clock.getDelta(), 0.1
     );
 
+    // Movimiento del jugador
     if (gameManager.isPlaying()) {
-
         playerController.update(deltaTime);
-        gameManager.update(deltaTime);
-        updateFallingObjects(deltaTime);
     }
 
+    // Obstaculos, colisiones, daño y explosiones
+    gameLogic.update(deltaTime);
+
+    // Tiempo, puntaje y niveles
+    // (se vuelve a comprobar: el jugador pudo morir en este fotograma)
+    if (gameManager.isPlaying()) {
+        gameManager.update(deltaTime);
+    }
+
+    // Seguimiento de la camara
     updateCameraFollow(
         camera,
         playerController.model.position,
         deltaTime
     );
 
+    // Actualizar interfaz
     hud.setLevel(gameManager.level);
-    hud.setTime(gameManager.elapsedTime);
-    score.textContent = `Puntos: ${gameManager.score}`;
 
+    hud.setTime(gameManager.elapsedTime);
+
+    score.textContent =
+        `Puntos: ${gameManager.score}`;
+
+    // Renderizar escena 3D
     renderer.render(scene, camera);
 }
 
@@ -546,4 +610,5 @@ window.addEventListener('resize', () => {
     );
 });
 
+// Iniciar videojuego
 init();
